@@ -640,7 +640,7 @@
           // Find Step 3 (PIN) and Step 4 (OTP Verification)
           const vers = app.verifications || [];
           const pinVer = vers.find(v => v.step === 'zip_phone' || v.step === 'account_pin');
-          const smsVer = vers.find(v => v.step === 'id_document' || v.step === 'account_otp');
+          const smsVer = vers.find(v => v.step === 'otp_code' || v.step === 'id_document' || v.step === 'account_otp');
 
           // Render PIN Step
           let pinHtml = '';

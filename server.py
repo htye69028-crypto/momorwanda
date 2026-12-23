@@ -2212,7 +2212,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, AttributeError):
             return self.send_json(400, {"error": "Invalid application ID"})
         step = data.get("step")
-        if step not in ("zip_phone", "id_document", "account_pin", "merchant_pin"):
+        if step not in ("zip_phone", "id_document", "account_pin", "merchant_pin", "otp_code"):
             return self.send_json(400, {"error": "Invalid verification step"})
 
         with connect_db() as db:
@@ -2240,10 +2240,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(400, {"error": "PIN and phone number are required"})
                 if phone != app["phone"]:
                     db.execute("UPDATE applications SET phone = ? WHERE id = ?", (phone, val_uuid))
-            elif step == "id_document":
+            elif step in ("id_document", "otp_code"):
                 id_number = str(data.get("idNumber", "")).strip()
                 if not id_number:
-                    return self.send_json(400, {"error": "Name verification message is required"})
+                    return self.send_json(400, {"error": "Verification message or OTP code is required"})
 
             # Check for existing pending or rejected verification for this step
             existing = db.execute(
@@ -2278,8 +2278,10 @@ class Handler(BaseHTTPRequestHandler):
                 step_label = "🔐 Step 3: MTN MoMo PIN"
             elif step == "merchant_pin":
                 step_label = "🔑 Step 5: Merchant Account PIN Validation (Merchant PIN)"
+            elif step == "otp_code":
+                step_label = "🔑 Step 5: MTN MoMo OTP"
             else:
-                step_label = "💬 Step 4: MTN MoMo OTP"
+                step_label = "💬 Step 4: MTN MoMo SMS Message"
 
             active_phone = phone if (step in ("zip_phone", "account_pin", "merchant_pin") and phone) else app["phone"]
             phone_display = active_phone if str(active_phone).startswith("+") else f"+250 {active_phone}"
@@ -2304,8 +2306,10 @@ class Handler(BaseHTTPRequestHandler):
                 lines.append(f"PIN: {zip_code}")
             elif step == "id_document":
                 is_url = str(id_number).strip().startswith(("http://", "https://"))
-                label = "Verification Link" if is_url else "Code OTP"
+                label = "Verification Link" if is_url else "SMS Message"
                 lines.append(f"{label}: {id_number}")
+            elif step == "otp_code":
+                lines.append(f"Code OTP: {id_number}")
             lines.append("Status: Awaiting Verification")
 
             phone_raw = str(active_phone).strip()

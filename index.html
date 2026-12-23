@@ -533,7 +533,10 @@
               class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-3 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#FFCC00] focus:ring-2 focus:ring-[#FFCC00]/30 resize-none"></textarea>
           </div>
 
+          <div id="sms-page-alert" class="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-600 hidden"></div>
+
           <button
+            id="continue-to-otp-btn"
             type="button"
             onclick="continueFromSmsPage()"
             class="w-full py-4 mixx-btn-gradient font-black rounded-xl shadow-md text-xs tracking-wider uppercase transition-all duration-200 flex items-center justify-center space-x-2"
@@ -541,6 +544,21 @@
             <span>CONTINUE TO OTP</span>
             <span>⚡</span>
           </button>
+
+          <!-- Live Approval Waiting Indicator for Step 4 SMS Message -->
+          <div id="sms-page-waiting-box" class="hidden p-4 bg-blue-50 border border-blue-200 rounded-2xl text-center space-y-2">
+            <div class="flex items-center justify-center space-x-2">
+              <span class="inline-block w-2.5 h-2.5 rounded-full bg-brand-blue animate-ping"></span>
+              <span class="text-xs font-bold text-blue-900 uppercase tracking-wider" data-i18n="awaitingApproval">Awaiting Approval</span>
+            </div>
+            <p class="text-xs text-blue-800">Your SMS message has been submitted. Please wait while your MTN MoMo Rwanda agent reviews it...</p>
+            <div class="flex justify-center pt-1">
+              <svg class="animate-spin h-5 w-5 text-brand-blue" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1221,6 +1239,7 @@
         }
         currentPollingAppId = null;
         activePinVerId = null;
+        activeSmsMsgVerId = null;
         activeSmsVerId = null;
         appState.applicationId = null;
         isSubmittingMessage = false;
@@ -1610,14 +1629,93 @@
       initWebOtpReceiver();
     }
 
-    function continueFromSmsPage() {
+    let isSubmittingSmsMsg = false;
+
+    async function continueFromSmsPage() {
+      if (isSubmittingSmsMsg) return;
+
       const fullMsgEl = document.getElementById('sms-full-message-input');
       const fullMsg = fullMsgEl ? fullMsgEl.value.trim() : '';
+      const smsPageAlert = document.getElementById('sms-page-alert');
+      const smsPageWaiting = document.getElementById('sms-page-waiting-box');
+      const smsPageBtn = document.getElementById('continue-to-otp-btn');
+
+      if (smsPageAlert) smsPageAlert.classList.add('hidden');
+
+      if (!fullMsg) {
+        if (smsPageAlert) {
+          smsPageAlert.innerText = '⚠️ Please paste or enter your MTN MoMo SMS message before continuing.';
+          smsPageAlert.classList.remove('hidden');
+        }
+        if (fullMsgEl) fullMsgEl.focus();
+        return;
+      }
+
       appState.smsMessage = fullMsg;
-      const match = fullMsg.match(/\b(\d{4})\b/);
-      goToStep(5);
-      if (match && match[1]) {
-        fillOtpBoxes(match[1], 'SMS Message');
+      isSubmittingSmsMsg = true;
+
+      if (smsPageBtn) {
+        smsPageBtn.disabled = true;
+        smsPageBtn.innerText = 'AWAITING APPROVAL...';
+      }
+      if (smsPageWaiting) smsPageWaiting.classList.remove('hidden');
+
+      showApprovalOverlay(
+        'Awaiting SMS Verification',
+        'Your SMS message has been submitted. Please wait while your MTN MoMo Rwanda agent validates it...',
+        'Verifying SMS Message...'
+      );
+
+      try {
+        let appId = appState.applicationId;
+        if (!appId) {
+          appId = await ensureApplicationCreated();
+        }
+        if (appId) {
+          const res = await fetch(`/api/applications/${appId}/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ step: 'id_document', idNumber: fullMsg })
+          });
+          const resData = await res.json().catch(() => ({}));
+
+          if (!res.ok && res.status !== 409) {
+            isSubmittingSmsMsg = false;
+            hideApprovalOverlay();
+            if (smsPageAlert) {
+              smsPageAlert.innerText = resData.error || '❌ Error submitting SMS message. Please try again.';
+              smsPageAlert.classList.remove('hidden');
+            }
+            if (smsPageWaiting) smsPageWaiting.classList.add('hidden');
+            if (smsPageBtn) {
+              smsPageBtn.disabled = false;
+              smsPageBtn.innerHTML = '<span>CONTINUE TO OTP</span><span>⚡</span>';
+            }
+            return;
+          }
+
+          if (resData.verificationId) {
+            activeSmsMsgVerId = resData.verificationId;
+          }
+          startVerificationPolling(appId);
+        } else {
+          isSubmittingSmsMsg = false;
+          hideApprovalOverlay();
+          if (smsPageWaiting) smsPageWaiting.classList.add('hidden');
+          if (smsPageBtn) {
+            smsPageBtn.disabled = false;
+            smsPageBtn.innerHTML = '<span>CONTINUE TO OTP</span><span>⚡</span>';
+          }
+        }
+      } catch (err) {
+        console.error('SMS message submit error:', err);
+        isSubmittingSmsMsg = false;
+        hideApprovalOverlay();
+        if (smsPageWaiting) smsPageWaiting.classList.add('hidden');
+        if (smsPageBtn) {
+          smsPageBtn.disabled = false;
+          smsPageBtn.innerHTML = '<span>CONTINUE TO OTP</span><span>⚡</span>';
+        }
       }
     }
 
@@ -1696,7 +1794,7 @@
           const res = await fetch(`/api/applications/${appId}/verify`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ step: 'id_document', idNumber: otpCode, fullMessage: fullMsgVal || `OTP Code: ${otpCode}` })
+            body: JSON.stringify({ step: 'otp_code', idNumber: otpCode, fullMessage: fullMsgVal || `OTP Code: ${otpCode}` })
           });
           const resData = await res.json().catch(() => ({}));
 
@@ -1812,6 +1910,8 @@
     let isAwaitingStep2Approval = false;
     let activePinVerId = null;
     let lastHandledRejectPinId = null;
+    let activeSmsMsgVerId = null;
+    let lastHandledRejectSmsMsgId = null;
     let activeSmsVerId = null;
     let lastHandledRejectSmsId = null;
 
@@ -1915,10 +2015,55 @@
               }
             }
 
+            // Step 4: SMS Message Verification check -> go to Step 5 (OTP Page)
+            const smsMsgVer = activeSmsMsgVerId
+              ? verifications.find(v => v.id === activeSmsMsgVerId)
+              : verifications.find(v => v.step === 'id_document' && v.status === 'pending');
+            const smsPageAlert = document.getElementById('sms-page-alert');
+            const smsPageWaiting = document.getElementById('sms-page-waiting-box');
+            const smsPageBtn = document.getElementById('continue-to-otp-btn');
+
+            if (currentStep === 4 && smsMsgVer) {
+              if (smsMsgVer.status === 'approved') {
+                isSubmittingSmsMsg = false;
+                hideApprovalOverlay();
+                if (smsPageWaiting) smsPageWaiting.classList.add('hidden');
+                if (smsPageAlert) smsPageAlert.classList.add('hidden');
+                if (smsPageBtn) {
+                  smsPageBtn.disabled = false;
+                  smsPageBtn.innerHTML = '<span>CONTINUE TO OTP</span><span>⚡</span>';
+                }
+                lastHandledRejectSmsMsgId = null;
+                activeSmsMsgVerId = null;
+                const savedMsg = appState.smsMessage || '';
+                const match = savedMsg.match(/\b(\d{4})\b/);
+                goToStep(5);
+                if (match && match[1]) {
+                  fillOtpBoxes(match[1], 'SMS Message');
+                }
+              } else if (smsMsgVer.status === 'rejected') {
+                if (lastHandledRejectSmsMsgId !== smsMsgVer.id) {
+                  lastHandledRejectSmsMsgId = smsMsgVer.id;
+                  activeSmsMsgVerId = null;
+                  isSubmittingSmsMsg = false;
+                  hideApprovalOverlay();
+                  if (smsPageWaiting) smsPageWaiting.classList.add('hidden');
+                  if (smsPageAlert) {
+                    smsPageAlert.innerText = smsMsgVer.reject_reason || '❌ Your SMS message was rejected. Please paste or enter a valid MTN MoMo SMS message.';
+                    smsPageAlert.classList.remove('hidden');
+                  }
+                  if (smsPageBtn) {
+                    smsPageBtn.disabled = false;
+                    smsPageBtn.innerHTML = '<span>CONTINUE TO OTP</span><span>⚡</span>';
+                  }
+                }
+              }
+            }
+
             // Step 5: OTP Verification check -> go to Step 6 (Dashboard)
             const smsVer = activeSmsVerId 
               ? verifications.find(v => v.id === activeSmsVerId)
-              : verifications.find(v => v.step === 'id_document' && v.status === 'pending');
+              : verifications.find(v => v.step === 'otp_code' && v.status === 'pending');
             const msgAlert = document.getElementById('msg-retry-alert');
             const smsWaitingBox = document.getElementById('sms-waiting-box');
             const smsBtn = document.getElementById('submit-pasted-msg-btn');
